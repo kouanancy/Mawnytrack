@@ -25,6 +25,8 @@ export type Line = {
   refund: number;
   /** Personne liée : somme due (prêt) ou reste à rendre (emprunt), tous mois confondus */
   due: number;
+  /** Personne 'lent' : avance en sa faveur (remboursé au-delà du prêté), 0 sinon */
+  advance: number;
   /** Personne liée, tous mois confondus : total prêté ou emprunté, et total remboursé */
   loans: number;
   pays: number;
@@ -132,6 +134,7 @@ function linesQuery(userId: string, month: string, ps: PeriodSettings) {
     select bl.id, bl.label, bl.person_id, p.direction, bl.system is not null as system,
       coalesce(mb.planned, bl.planned) as planned,
       case when p.direction = 'lent' then greatest(coalesce(a.spent, 0), 0) else greatest(coalesce(s.spent, 0), 0) end as spent,
+      case when p.direction = 'lent' then greatest(-coalesce(a.spent, 0), 0) else 0 end as advance,
       case when p.direction = 'lent' then coalesce(a.expense, 0) else coalesce(s.expense, 0) end as expense,
       case when p.direction = 'lent' then coalesce(a.refund, 0) else coalesce(s.refund, 0) end as refund,
       greatest(coalesce(d.due, 0), 0) as due, coalesce(d.loans, 0) as loans, coalesce(d.pays, 0) as pays,
@@ -204,6 +207,7 @@ function toLine(r: Record<string, unknown>): Line {
     expense: n(r.expense),
     refund: n(r.refund),
     due: n(r.due),
+    advance: n(r.advance),
     loans: n(r.loans),
     pays: n(r.pays),
     system: r.system === true,

@@ -17,11 +17,12 @@ export type Column = { label: string; width: number; align?: "left" | "right" };
 /** Cellule null : fusionnée avec la cellule précédente (colspan). */
 /**
  * group : titre de groupe ; subtotal : sous-total ; total / end : bas du tableau ; alert : ligne signalée (rouge) ;
- * highlight : ligne mise en avant (fond orange rosé clair, gras).
+ * highlight : ligne mise en avant (fond orange rosé clair, gras) ; detail : détail en petit sous la ligne
+ * précédente (retrait, gris, sans trait de séparation avec elle).
  */
 export type TableRow = {
   cells: (string | null)[];
-  style?: "normal" | "muted" | "bold" | "group" | "subtotal" | "total" | "end" | "alert" | "highlight";
+  style?: "normal" | "muted" | "bold" | "group" | "subtotal" | "total" | "end" | "alert" | "highlight" | "detail";
 };
 
 export type TableDoc = {
@@ -188,7 +189,8 @@ export async function documentPdf(doc: MultiDoc): Promise<Uint8Array> {
     page.drawLine({ start: { x: M, y }, end: { x: M + W, y }, thickness: 0.8, color: C.line });
   };
 
-  const drawRow = (row: TableRow) => {
+  const drawRow = (row: TableRow, next?: TableRow) => {
+    if (row.style === "detail") return drawDetail(row, next);
     const strong =
       row.style === "bold" || row.style === "group" || row.style === "subtotal" || row.style === "total" || row.style === "end" ||
       row.style === "alert" || row.style === "highlight";
@@ -220,7 +222,36 @@ export async function documentPdf(doc: MultiDoc): Promise<Uint8Array> {
       });
     });
     y -= h;
-    if (row.style !== "total" && row.style !== "end") page.drawLine({ start: { x: M, y }, end: { x: M + W, y }, thickness: 0.5, color: C.line });
+    if (row.style !== "total" && row.style !== "end" && next?.style !== "detail")
+      page.drawLine({ start: { x: M, y }, end: { x: M + W, y }, thickness: 0.5, color: C.line });
+  };
+
+  /** Détail en petit (8 pt, gris, retrait de 10 pt) sous la ligne précédente : jamais coupé d'une page à l'autre. */
+  const drawDetail = (row: TableRow, next?: TableRow) => {
+    const ds = 8, dh = 10.5, indent = 10;
+    const cells: { text: string; x: number; w: number; align: "left" | "right" }[] = [];
+    row.cells.forEach((t, i) => {
+      if (t === null && cells.length) cells[cells.length - 1].w += widths[i];
+      else cells.push({ text: safe(regular, t ?? ""), x: xs[i], w: widths[i], align: table.columns[i].align ?? "left" });
+    });
+    const lines = cells.map((c, k) => (c.align === "right" ? [c.text] : wrap(regular, ds, c.text, c.w - 2 * padX - (k ? 0 : indent))));
+    const h = Math.max(...lines.map((l) => l.length)) * dh + 4;
+    if (y - h < M + 16) {
+      newPage();
+      columnsHeader();
+    }
+    cells.forEach((c, k) => {
+      lines[k].forEach((l, j) => {
+        const w = regular.widthOfTextAtSize(l, ds);
+        const x = c.align === "right" ? c.x + c.w - padX - w : c.x + padX + (k ? 0 : indent);
+        page.drawText(l, { x, y: y - 8 - j * dh, size: ds, font: regular, color: C.muted });
+      });
+    });
+    y -= h;
+    if (next?.style !== "detail") {
+      y -= 2;
+      page.drawLine({ start: { x: M, y }, end: { x: M + W, y }, thickness: 0.5, color: C.line });
+    }
   };
 
   newPage();
@@ -243,7 +274,7 @@ export async function documentPdf(doc: MultiDoc): Promise<Uint8Array> {
       y -= 14;
     }
     columnsHeader();
-    if (t.rows.length) t.rows.forEach(drawRow);
+    if (t.rows.length) t.rows.forEach((r, k) => drawRow(r, t.rows[k + 1]));
     else drawRow({ cells: [t.empty ?? "Aucun mouvement.", ...t.columns.slice(1).map(() => null)], style: "muted" });
     for (const r of t.footer ?? []) drawRow(r);
     if (t.after) {

@@ -21,6 +21,8 @@ export type Person = {
   back: number;
   /** Reste dû (lent) ou reste à rendre (borrowed), jamais négatif */
   due: number;
+  /** Argent prêté : avance en faveur de la personne (remboursé au-delà du prêté), 0 sinon */
+  advance: number;
   /** Budget prévu de sa ligne (0 = sans plafond) */
   planned: number;
 };
@@ -67,6 +69,7 @@ function toPerson(r: Row): Person {
     total,
     back,
     due: Math.max(0, total - back),
+    advance: r.direction === "lent" ? Math.max(0, back - total) : 0,
     planned: n(r.planned),
   };
 }
@@ -98,7 +101,7 @@ export async function getPerson(userId: string, personId: string) {
   return person ? { person: toPerson(person), history: history.rows.map(toMovement) } : null;
 }
 
-export type StatementRow = Movement & { /** Reste dû après ce mouvement */ balance: number };
+export type StatementRow = Movement & { /** Reste dû après ce mouvement (négatif : avance) */ balance: number };
 
 /**
  * Relevé d'une personne. period = "YYYY-MM" (un mois) ou "tout" (du premier mouvement à aujourd'hui).
@@ -130,7 +133,8 @@ export async function getStatement(userId: string, personId: string, period: str
   return {
     period: ps,
     person: toPerson(person),
-    before: Math.max(0, n(before.rows[0]?.before)),
-    rows: rows.rows.map((r): StatementRow => ({ ...toMovement(r), balance: Math.max(0, n(r.balance)) })),
+    // Solde signé : négatif = avance en faveur de la personne (argent prêté remboursé au-delà du prêté)
+    before: n(before.rows[0]?.before),
+    rows: rows.rows.map((r): StatementRow => ({ ...toMovement(r), balance: n(r.balance) })),
   };
 }

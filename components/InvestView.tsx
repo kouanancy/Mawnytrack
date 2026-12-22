@@ -7,7 +7,7 @@ import { createBudget } from "@/app/(app)/investissements/budget-actions";
 import { createProject } from "@/app/(app)/investissements/actions";
 import { useToast } from "@/components/Toast";
 import type { Project } from "@/lib/caisse";
-import type { BudgetSummary } from "@/lib/budgets";
+import { usage, type BudgetSummary } from "@/lib/budgets";
 import { fmt, formatInput, parseAmount, plural } from "@/lib/format";
 import { tempId } from "@/lib/ledger";
 import { projectStatus } from "@/lib/project-cash";
@@ -80,7 +80,7 @@ export function InvestView({
     if (!name) return toast("Indiquez un nom");
     form.reset();
     startTransition(async () => {
-      addBudget({ id: tempId(), name, categories: 0, items: 0, total: 0 });
+      addBudget({ id: tempId(), name, categories: 0, items: 0, total: 0, spent: 0 });
       const r = await createBudget(name);
       if (!r.ok) return toast(r.error);
       router.push(`/investissements/budgets/${r.id}?nouveau`);
@@ -288,20 +288,33 @@ function ProjectCard({ p }: { p: Project }) {
   );
 }
 
-/** Carte d'un budget : initiale dans un carré vert clair, nom, « X catégories · Y lignes », total à droite. */
+/**
+ * Carte d'un budget : initiale dans un carré vert clair, nom, « X catégories · Y lignes », total prévu à droite,
+ * jauge du dépensé, puis « Dépensé X » et « Reste Y » (ou « Dépassement Y » en orange rosé).
+ */
 function BudgetCard({ b }: { b: BudgetSummary }) {
+  const u = usage(b.total, b.spent);
   return (
     <Link className="item bud-card" href={`/investissements/budgets/${b.id}`} aria-disabled={b.id.startsWith("tmp-")}>
-      <span className="bud-ini" aria-hidden="true">
-        {b.name.trim().slice(0, 1).toUpperCase()}
-      </span>
-      <span className="meta">
-        <b>{b.name}</b>
-        <span>
-          {b.categories} {plural(b.categories, "catégorie", "catégories")} · {b.items} {plural(b.items, "ligne", "lignes")}
+      <span className="bud-card-top">
+        <span className="bud-ini" aria-hidden="true">
+          {b.name.trim().slice(0, 1).toUpperCase()}
         </span>
+        <span className="meta">
+          <b>{b.name}</b>
+          <span>
+            {b.categories} {plural(b.categories, "catégorie", "catégories")} · {b.items} {plural(b.items, "ligne", "lignes")}
+          </span>
+        </span>
+        <span className="amt num">{fmt(b.total)}</span>
       </span>
-      <span className="amt num">{fmt(b.total)}</span>
+      <span className="lbar" aria-hidden="true">
+        <i className={u.over ? "bover" : ""} style={{ width: `${u.pct}%` }} />
+      </span>
+      <span className="sub num">
+        <span>Dépensé {fmt(b.spent)}</span>
+        {u.over ? <span className="warn-t">Dépassement {fmt(-u.rest)}</span> : <span>Reste {fmt(u.rest)}</span>}
+      </span>
     </Link>
   );
 }

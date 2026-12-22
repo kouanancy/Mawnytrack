@@ -176,6 +176,7 @@ export async function resetAccount(input: { word: string; password: string }): P
     db.execute(sql`delete from project_disbursements where user_id = ${userId}`),
     db.execute(sql`delete from project_moves where user_id = ${userId}`),
     db.execute(sql`delete from projects where user_id = ${userId}`),
+    db.execute(sql`delete from budget_item_spends where user_id = ${userId}`),
     db.execute(sql`delete from budget_items where user_id = ${userId}`),
     db.execute(sql`delete from budget_categories where user_id = ${userId}`),
     db.execute(sql`delete from budgets where user_id = ${userId}`),

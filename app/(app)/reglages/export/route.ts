@@ -27,9 +27,10 @@ export async function GET() {
     q("budgets", "created_at"),
     q("budget_categories", "budget_id, position"),
     q("budget_items", "category_id, position"),
+    q("budget_item_spends", "item_id, spent_at"),
     q("weekly_reports", "week_start"),
   ])) as unknown as Rows[];
-  const [user, settings, people, budgetLines, monthlyBudgets, budgetPeriods, transactions, projects, disbursements, projectMoves, budgetsRows, budgetCategories, budgetItems, reports] = res.map((r) => r.rows);
+  const [user, settings, people, budgetLines, monthlyBudgets, budgetPeriods, transactions, projects, disbursements, projectMoves, budgetsRows, budgetCategories, budgetItems, budgetItemSpends, reports] = res.map((r) => r.rows);
   const data = {
     application: "Mawnytrack",
     version: pkg.version,
@@ -48,6 +49,7 @@ export async function GET() {
     budgets: budgetsRows,
     budget_categories: budgetCategories,
     budget_items: budgetItems,
+    budget_item_spends: budgetItemSpends,
     weekly_reports: reports,
   };
   const day = new Date().toISOString().slice(0, 10);

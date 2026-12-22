@@ -60,7 +60,9 @@ fait référence pour le design, les textes et le comportement : le reproduire f
   l'un des 12 derniers mois. Colonnes Date · Libellé · Prêt (ou Emprunt) · Remboursement · Reste dû (solde après
   chaque mouvement, somme cumulée calculée en SQL). Mois : « Reste dû au début du mois », total du mois, reste dû
   au dernier jour. Tout le relevé : titre et sous-total par mois, total général, « Reste dû au [aujourd'hui] »,
-  période « du [premier mouvement] au [aujourd'hui] ».
+  période « du [premier mouvement] au [aujourd'hui] ». Solde négatif (argent prêté remboursé au-delà du prêté) :
+  « Avance X » dans la colonne Reste dû (`balanceText`), « Avance au début du mois » et « Avance au [date] : X FCFA »
+  en bas au lieu de « Reste dû ».
 - Champs mot de passe : toujours `components/PasswordInput.tsx` (bouton « œil » accessible, type="button").
 - Première utilisation (aucune ligne de budget) : Dépenses affiche l'écran de bienvenue expliquant comment créer
   la première ligne de budget et le premier revenu.
@@ -231,11 +233,18 @@ fait référence pour le design, les textes et le comportement : le reproduire f
 - Argent prêté (`lent`) :
   - « Ajouter une personne » : nom seul ; ligne créée dans le groupe « Prêts accordés » (Dépenses et Budget) ;
   - une dépense sur sa ligne = un nouveau prêt (libellé et montant saisis côté Dépenses) ;
-  - « Enregistrer un remboursement » (montant, date) dans la fiche = `refund` sur sa ligne, limité au reste dû
-    (personne verrouillée `FOR UPDATE`) ;
-  - « Accordé » de la ligne = toutes ses dépenses − tous ses remboursements, sur toute la durée (jamais négatif),
-    avec « Dépenses liées : X · Remboursements : Y » ; le budget prévu ne peut jamais être dépassé par l'accordé
-    (`addExpense` et `setPlanned` comptent l'accordé total pour ces lignes).
+  - « Enregistrer un remboursement » (montant, date) dans la fiche = `refund` sur sa ligne, sans limite : au-delà
+    du reste dû, l'excédent devient une avance en faveur de la personne. Sous le champ, avant validation :
+    « Ce montant dépasse le reste dû de X FCFA : X FCFA seront gardés en avance pour Y. » ;
+  - solde = total prêté − total remboursé : positif « Reste dû : X », nul « Soldé », négatif « Avance : X » (sans
+    signe moins, en vert, statut « Avance », `Person.advance`) ; chaque nouveau prêt réduit d'abord l'avance, le
+    reste dû ne réapparaît qu'une fois l'avance épuisée ;
+  - « Accordé » de la ligne = toutes ses dépenses − tous ses remboursements, sur toute la durée, jamais négatif
+    (0 en cas d'avance, `Line.advance` dans `linesQuery`), avec « Dépenses liées : X · Remboursements : Y » et
+    « Avance de X » en vert ; le budget prévu ne peut jamais être dépassé par l'accordé (`addExpense` et `setPlanned`
+    comptent l'accordé total, `greatest(…, 0)`) : un nouveau prêt couvert par l'avance n'est donc pas bloqué
+    (`checkExpense` ajoute l'avance au reste) ;
+  - liste : tuile « Avances reçues » à côté de « À recevoir » dès qu'une avance existe.
 - Argent emprunté (`borrowed`) :
   - « Nouvel emprunt » (prêteur, montant, date) ou « Enregistrer un nouvel emprunt » (montant, libellé) dans la
     fiche = `borrow` ; la personne et sa ligne « Remboursements d'emprunts » sont créées au besoin ;
@@ -244,8 +253,8 @@ fait référence pour le design, les textes et le comportement : le reproduire f
   - une dépense sur sa ligne = un remboursement : bloquée si rien n'est dû, si le montant dépasse le reste à
     rendre ou le budget du mois de la ligne (interface et serveur) ; « Remboursé ce mois » non modifiable ;
   - pas de formulaire de remboursement dans la fiche : les remboursements se saisissent côté Dépenses.
-- Écrans : liste (tuiles « À recevoir » / « À rembourser », bascule `?sens=emprunte`, une ligne par personne,
-  statut « En cours » ou « Soldé », sans échéance) ; fiche `/prets/[id]` (retour, icône d'impression, totaux,
+- Écrans : liste (tuiles « À recevoir » / « Avances reçues » (s'il y en a) / « À rembourser », bascule `?sens=emprunte`, une ligne par personne,
+  statut « En cours », « Soldé » ou « Avance », sans échéance) ; fiche `/prets/[id]` (retour, icône d'impression, totaux,
   formulaire selon le sens, historique du plus récent au plus ancien) ; relevé `/prets/[id]/releve?m=YYYY-MM`
   (« Tout le relevé » ou l'un des 12 derniers mois, colonne « Reste dû » ; voir Impression).
 - Modification d'un mouvement (prêt accordé, remboursement reçu, emprunt reçu, remboursement d'emprunt) : un appui
@@ -256,9 +265,10 @@ fait référence pour le design, les textes et le comportement : le reproduire f
 - Contrôles de modification (`checkMove` dans `lib/ledger.ts`, pendant la saisie, et serveur dans une transaction
   sous verrou de la ligne puis de la personne, `FOR UPDATE`) ; une modification qui n'aggrave pas la situation
   reste possible ; refus avec le montant minimum ou maximum autorisé :
-  - total remboursé jamais supérieur au total prêté ou emprunté (prêt ou emprunt jamais sous le déjà remboursé,
-    remboursement jamais au-dessus du dû en comptant l'ancien montant) ;
-  - personne `lent` : accordé jamais au-dessus du budget prévu de sa ligne ;
+  - emprunts : total remboursé jamais supérieur au total emprunté (emprunt jamais sous le déjà remboursé,
+    remboursement jamais au-dessus du reste à rendre en comptant l'ancien montant) ; argent prêté : aucune limite
+    de ce type (un excédent de remboursement devient une avance) ;
+  - personne `lent` : accordé (prêté − remboursé, minimum 0) jamais au-dessus du budget prévu de sa ligne ;
   - remboursement d'emprunt : jamais au-dessus du reste à rendre ni du budget de sa ligne pour la période de la
     nouvelle date (l'interface ne connaît que la période affichée ; le serveur contrôle les autres).
 - Agrégats en SQL, une requête pour toutes les personnes ; mises à jour optimistes dans la liste, la fiche et les
@@ -309,29 +319,44 @@ fait référence pour le design, les textes et le comportement : le reproduire f
   « Budgets » : total prévu et nombre de budgets). « + Nouveau projet » (nom, montant nécessaire) ; sous la liste des
   budgets, encadré « Nouveau budget » (un champ, « Créer »).
 
-### Budgets (`budgets`, `budget_categories`, `budget_items`, migration `011_budgets.sql`, `lib/budgets.ts`, `budget-actions.ts`)
+### Budgets (`budgets`, `budget_categories`, `budget_items`, `budget_item_spends`, migrations `011_budgets.sql` et `013_budget_item_spends.sql`, `lib/budgets.ts`, `budget-actions.ts`)
 - Listes indépendantes (rentrée scolaire, travaux, voyage, fête…) : aucun lien avec la caisse, le budget mensuel ni
   les dépenses. Budget → catégories (nom, position) → lignes (libellé, montant, position). Migration 011 : chaque
   ancien budget d'événement devient un budget (même identifiant), ses catégories et articles repris dans l'ordre ;
   date d'événement et notes abandonnées ; tables `event_budgets` et `event_budget_items` supprimées.
-- Liste : carte par budget (initiale dans un carré vert clair, nom, « X catégories · Y lignes », total à droite).
+- Dépenses réelles (`budget_item_spends` : ligne, libellé, montant > 0, date `spent_at`, migration 013) : le montant
+  d'une ligne est son « prévu » ; dépensé = somme de ses dépenses, reste = prévu − dépensé. Ces dépenses ne sont pas
+  des transactions et n'apparaissent nulle part ailleurs (Dépenses, Budget du mois, reste disponible, caisse,
+  rapports). Le dépassement est permis, seulement signalé en orange rosé. Actions `addSpend` (libellé « Dépense »
+  par défaut, date du jour par défaut, modifiable) et `deleteSpend`. « Dupliquer ce budget » ne copie pas les
+  dépenses (nouveau plan).
+- Liste : carte par budget (initiale dans un carré vert clair, nom, « X catégories · Y lignes », total prévu à
+  droite, jauge, puis « Dépensé X » et « Reste Y » ou « Dépassement Y »).
   Après « Créer », le budget s'ouvre (`?nouveau`) avec le nom de la première catégorie prêt à la saisie.
 - Fiche `/investissements/budgets/[id]` (`components/BudgetDetailView.tsx`) : retour « Budgets », icône
-  d'impression, nom en grand (modifiable au toucher), « Budget » dessous ; bandeau vert foncé Catégories · Lignes ·
-  Total ; catégories repliables (plusieurs ouvertes à la fois ; fermée : nom, « X lignes », sous-total, chevron qui
-  pivote) ; ouverte : lignes (libellé, montant, corbeille avec confirmation), puis Libellé / Montant / « + » (focus
-  rendu au Libellé) ; vide : « Aucune ligne. Ajoutez la première ci-dessous. » ; « Renommer » et « Supprimer la
-  catégorie » (confirmation dans la page, lignes comprises). Bouton pointillé « + Créer une catégorie » → champ +
-  « Créer » ; la catégorie créée s'ouvre, libellé prêt. Ligne modifiable au toucher du libellé ou par appui long
-  (550 ms). Ordre des catégories et des lignes par glisser-déposer (poignée, souris ou doigt) ou flèches haut et
-  bas sur la poignée. « Total du budget : X FCFA » en gras sous un trait épais ; « Dupliquer ce budget »
-  (« (copie) », catégories et lignes copiées) et « Supprimer ce budget » (confirmation).
+  d'impression, nom en grand (modifiable au toucher), « Budget · X catégories · Y lignes » dessous ; bandeau vert
+  foncé Prévu · Dépensé · Reste (ou Dépassement), jauge, rappel « Ces dépenses sont suivies ici uniquement : elles
+  n'apparaissent pas dans les Dépenses du mois. » ; catégories repliables (plusieurs ouvertes à la fois ; fermée :
+  nom, « X lignes », « dépensé / prévu » et dessous « Reste X » ou « Dépassement X », chevron qui pivote) ; ouverte :
+  lignes, puis Libellé / Montant / « + » (focus rendu au Libellé) ; vide : « Aucune ligne. Ajoutez la première
+  ci-dessous. » ; « Renommer » et « Supprimer la catégorie » (confirmation dans la page, lignes comprises).
+  Ligne fermée : libellé, « dépensé / prévu » à droite, jauge fine (orange rosé en cas de dépassement), « Prévu X ·
+  Dépensé Y · Reste Z » ou « Dépassement de Z ». Un appui l'ouvre (une à la fois) sur fond gris clair : « Dépenses
+  de la ligne » (libellé, date, montant orange rosé, corbeille avec confirmation), puis Montant (focus), Libellé
+  (« Dépense » par défaut), Date (aujourd'hui) et « + » orange rosé ; en bas, discrets, « Modifier la ligne »
+  (libellé et prévu, aussi par appui long de 550 ms) et « Supprimer la ligne » (confirmation, dépenses comprises).
+  Bouton pointillé « + Créer une catégorie » → champ + « Créer » ; la catégorie créée s'ouvre, libellé prêt.
+  Ordre des catégories et des lignes par glisser-déposer (poignée, souris ou doigt) ou flèches haut et bas sur la
+  poignée. Sous un trait épais : « Total prévu », « Total dépensé » (orange rosé), « Reste » (vert) ou
+  « Dépassement » (orange rosé) ; « Dupliquer ce budget » (« (copie) », catégories et lignes copiées, sans les
+  dépenses) et « Supprimer ce budget » (confirmation).
 - PDF `/investissements/budgets/[id]/pdf` dans l'aperçu habituel : logo + « BUDGET », à droite le nom en grand et
-  « Établi le … » (`rightLines`), trait épais ; trois cases grises Lignes · Catégories · Total (`boxes`) ; tableau
-  Désignation · Montant, titre de catégorie (style `group`, vert, majuscules), « Sous-total » (style `subtotal`),
-  « Total » (style `total`) ; pied « Mawnytrack · Budget · [nom] » et « Page X / Y ». Fichier
-  `Budget-[nom]-[date].pdf`.
-- Export et « Tout réinitialiser » incluent `budgets`, `budget_categories` et `budget_items`.
+  « Établi le … » (`rightLines`), trait épais ; trois cases grises Prévu · Dépensé · Reste (ou Dépassement,
+  `boxes`) ; tableau Désignation · Prévu · Dépensé · Reste (dépassement écrit « -X »), titre de catégorie (style
+  `group`, vert, majuscules), dépenses de chaque ligne en petit dessous (style `detail` : date, libellé, montant
+  dans la colonne Dépensé), « Sous-total » (style `subtotal`) et « Total » (style `total`) sur les trois colonnes ;
+  pied « Mawnytrack · Budget · [nom] » et « Page X / Y ». Fichier `Budget-[nom]-[date].pdf`.
+- Export et « Tout réinitialiser » incluent `budgets`, `budget_categories`, `budget_items` et `budget_item_spends`.
 
 ### Projets : caisse propre (`project_moves`, migration `007_project_moves.sql`, `lib/project-cash.ts`)
 - Table `project_moves` (type `fund` = approvisionnement depuis la caisse principale, `out` = sortie du projet,

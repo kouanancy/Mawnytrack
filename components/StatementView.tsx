@@ -9,7 +9,7 @@ import { PdfPreview } from "@/components/PdfPreview";
 import { fmt } from "@/lib/format";
 import type { Person, StatementRow } from "@/lib/loans";
 import type { PeriodSettings } from "@/lib/period";
-import { buildStatement } from "@/lib/statement";
+import { balanceText, buildStatement } from "@/lib/statement";
 
 type Props = {
   person: Person;
@@ -100,7 +100,7 @@ export function StatementView({ person: p, period, months, before, rows, today, 
                         <tr className="carry" key={i}>
                           <td>{r.date}</td>
                           <td colSpan={3}>{r.label}</td>
-                          <td className="r num">{fmt(r.balance)}</td>
+                          <td className="r num">{balanceText(r.balance)}</td>
                         </tr>
                       );
                     case "month":
@@ -116,7 +116,7 @@ export function StatementView({ person: p, period, months, before, rows, today, 
                           <td>{r.label}</td>
                           <td className="r num">{n(r.loan)}</td>
                           <td className="r num">{n(r.pay)}</td>
-                          <td className="r num">{fmt(r.balance)}</td>
+                          <td className="r num">{balanceText(r.balance)}</td>
                         </tr>
                       );
                     case "subtotal":
@@ -125,7 +125,7 @@ export function StatementView({ person: p, period, months, before, rows, today, 
                           <td colSpan={2}>{r.label}</td>
                           <td className="r num">{fmt(r.loan)}</td>
                           <td className="r num">{fmt(r.pay)}</td>
-                          <td className="r num">{fmt(r.balance)}</td>
+                          <td className="r num">{balanceText(r.balance)}</td>
                         </tr>
                       );
                     default:

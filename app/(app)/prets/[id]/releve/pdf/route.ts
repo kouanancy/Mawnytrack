@@ -6,7 +6,7 @@ import { APP_TZ, isValidMonth, localDayTime } from "@/lib/month";
 import { currentPeriod } from "@/lib/period";
 import { getPeriodSettings } from "@/lib/period-server";
 import { pdfResponse, tablePdf, type TableRow } from "@/lib/pdf";
-import { buildStatement } from "@/lib/statement";
+import { balanceText, buildStatement } from "@/lib/statement";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -34,13 +34,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const rows: TableRow[] = st.rows.map((r) => {
     switch (r.kind) {
       case "carry":
-        return { cells: [r.date, r.label, null, null, fmt(r.balance)], style: "muted" };
+        return { cells: [r.date, r.label, null, null, balanceText(r.balance)], style: "muted" };
       case "month":
         return { cells: [r.label, null, null, null, null], style: "group" };
       case "move":
-        return { cells: [r.date, r.label, n(r.loan), n(r.pay), fmt(r.balance)] };
+        return { cells: [r.date, r.label, n(r.loan), n(r.pay), balanceText(r.balance)] };
       case "subtotal":
-        return { cells: [r.label, null, fmt(r.loan), fmt(r.pay), fmt(r.balance)], style: "subtotal" };
+        return { cells: [r.label, null, fmt(r.loan), fmt(r.pay), balanceText(r.balance)], style: "subtotal" };
       case "total":
         return { cells: [r.label, null, fmt(r.loan), fmt(r.pay), ""], style: "total" };
       case "end":

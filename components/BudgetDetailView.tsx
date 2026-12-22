@@ -6,9 +6,11 @@ import { useEffect, useOptimistic, useRef, useState, useTransition } from "react
 import {
   addCategory,
   addItem,
+  addSpend,
   deleteBudget,
   deleteCategory,
   deleteItem,
+  deleteSpend,
   duplicateBudget,
   renameBudget,
   renameCategory,
@@ -19,7 +21,7 @@ import {
 import { IcoBack, IcoChev, IcoPrint, IcoTrash } from "@/components/Icons";
 import { PdfPreview } from "@/components/PdfPreview";
 import { useToast } from "@/components/Toast";
-import { budgetFilename, budgetTotals, type Budget, type BudgetItem } from "@/lib/budgets";
+import { budgetFilename, budgetTotals, sortedSpends, usage, type Budget, type BudgetItem, type BudgetSpend } from "@/lib/budgets";
 import { fmt, formatInput, parseAmount, plural } from "@/lib/format";
 import { tempId } from "@/lib/ledger";
 
@@ -32,7 +34,9 @@ type Op =
   | { type: "addItem"; catId: string; item: BudgetItem }
   | { type: "editItem"; item: BudgetItem }
   | { type: "delItem"; id: string }
-  | { type: "orderItems"; catId: string; ids: string[] };
+  | { type: "orderItems"; catId: string; ids: string[] }
+  | { type: "addSpend"; itemId: string; spend: BudgetSpend }
+  | { type: "delSpend"; id: string };
 
 function reduce(b: Budget, op: Op): Budget {
   const cats = b.categories;
@@ -55,6 +59,16 @@ function reduce(b: Budget, op: Op): Budget {
       return { ...b, categories: cats.map((c) => ({ ...c, items: c.items.map((i) => (i.id === op.item.id ? op.item : i)) })) };
     case "delItem":
       return { ...b, categories: cats.map((c) => ({ ...c, items: c.items.filter((i) => i.id !== op.id) })) };
+    case "addSpend":
+      return {
+        ...b,
+        categories: cats.map((c) => ({ ...c, items: c.items.map((i) => (i.id === op.itemId ? { ...i, spends: [op.spend, ...i.spends] } : i)) })),
+      };
+    case "delSpend":
+      return {
+        ...b,
+        categories: cats.map((c) => ({ ...c, items: c.items.map((i) => ({ ...i, spends: i.spends.filter((s) => s.id !== op.id) })) })),
+      };
     case "orderItems": {
       const pos = new Map(op.ids.map((id, k) => [id, k + 1]));
       return {
@@ -68,10 +82,13 @@ function reduce(b: Budget, op: Op): Budget {
 type Drag = { kind: "cat"; id: string; order: string[] } | { kind: "item"; catId: string; id: string; order: string[] };
 
 /**
- * Fiche d'un budget : nom modifiable, bandeau Catégories · Lignes · Total, catégories dépliables (plusieurs
- * ouvertes à la fois) avec leurs lignes, ajout enchaîné de lignes, création, renommage et suppression de catégories,
- * modification d'une ligne (appui sur le libellé ou appui long), glisser-déposer des lignes et des catégories
- * (ou flèches haut et bas sur les poignées), total, duplication, suppression, impression.
+ * Fiche d'un budget : nom modifiable, bandeau Prévu · Dépensé · Reste avec jauge, catégories dépliables (plusieurs
+ * ouvertes à la fois, « dépensé / prévu » et reste ou dépassement) avec leurs lignes, ajout enchaîné de lignes,
+ * création, renommage et suppression de catégories. Une ligne affiche « dépensé / prévu », une jauge et son reste ;
+ * un appui l'ouvre sur ses dépenses réelles (liste, ajout, suppression ; dépassement permis, seulement signalé).
+ * Appui long ou « Modifier la ligne » : libellé et prévu. Glisser-déposer des lignes et des catégories (ou flèches
+ * haut et bas sur les poignées), totaux, duplication, suppression, impression. Ces dépenses restent propres au
+ * budget : ce ne sont pas des transactions.
  */
 export function BudgetDetailView({ data, today, fresh }: { data: Budget; today: string; fresh: boolean }) {
   const router = useRouter();
@@ -83,19 +100,22 @@ export function BudgetDetailView({ data, today, fresh }: { data: Budget; today: 
   const [creating, setCreating] = useState(fresh && data.categories.length === 0);
   const [editing, setEditing] = useState<string | null>(null);
   const [confirmItem, setConfirmItem] = useState<string | null>(null);
+  // Ligne ouverte sur ses dépenses (une à la fois) et dépense en attente de confirmation de suppression
+  const [openItem, setOpenItem] = useState<string | null>(null);
+  const [confirmSpend, setConfirmSpend] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirmCat, setConfirmCat] = useState<string | null>(null);
   const [askDelete, setAskDelete] = useState(false);
   const [preview, setPreview] = useState(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const press = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  const { categories, total, lines } = budgetTotals(view);
+  const { categories, total, spent, lines } = budgetTotals(view);
+  const all = usage(total, spent);
   // Ordre provisoire pendant un glisser-déposer
   const shownCats =
     drag?.kind === "cat" ? drag.order.map((id) => categories.find((c) => c.id === id)!).filter(Boolean) : categories;
-  const itemsOf = (catId: string, items: BudgetItem[]) =>
+  const itemsOf = <T extends BudgetItem>(catId: string, items: T[]): T[] =>
     drag?.kind === "item" && drag.catId === catId ? drag.order.map((id) => items.find((i) => i.id === id)!).filter(Boolean) : items;
 
   // Champ à focaliser dès qu'il apparaît (la catégorie créée n'est rendue qu'au retour des données du serveur)
@@ -154,7 +174,7 @@ export function BudgetDetailView({ data, today, fresh }: { data: Budget; today: 
     const cat = view.categories.find((c) => c.id === catId);
     const position = Math.max(0, ...(cat?.items.map((i) => i.position) ?? [])) + 1;
     startTransition(async () => {
-      apply({ type: "addItem", catId, item: { id: tempId(), label, amount, position } });
+      apply({ type: "addItem", catId, item: { id: tempId(), label, amount, position, spends: [] } });
       const r = await addItem(catId, label, amount);
       if (!r.ok) toast(r.error);
     });
@@ -169,8 +189,33 @@ export function BudgetDetailView({ data, today, fresh }: { data: Budget; today: 
     });
   }
 
+  function newSpend(item: BudgetItem, form: HTMLFormElement) {
+    const f = new FormData(form);
+    const amount = parseAmount(String(f.get("amount") ?? ""));
+    if (!amount) return toast("Saisissez un montant");
+    const label = String(f.get("label") ?? "").trim() || "Dépense";
+    const day = String(f.get("date") ?? "") || today;
+    form.reset();
+    form.querySelector<HTMLInputElement>("input")?.focus();
+    startTransition(async () => {
+      apply({ type: "addSpend", itemId: item.id, spend: { id: tempId(), label, amount, day } });
+      const r = await addSpend(item.id, amount, label, day);
+      toast(r.ok ? `${fmt(amount)} FCFA dépensés sur « ${item.label} »` : r.error);
+    });
+  }
+
+  function removeSpend(id: string) {
+    setConfirmSpend(null);
+    startTransition(async () => {
+      apply({ type: "delSpend", id });
+      const r = await deleteSpend(id);
+      toast(r.ok ? "Dépense supprimée" : r.error);
+    });
+  }
+
   function removeItem(id: string) {
     setConfirmItem(null);
+    setOpenItem(null);
     startTransition(async () => {
       apply({ type: "delItem", id });
       const r = await deleteItem(id);
@@ -310,22 +355,33 @@ export function BudgetDetailView({ data, today, fresh }: { data: Budget; today: 
             </button>
           </h1>
         )}
-        <span>Budget</span>
+        <span>
+          Budget · {categories.length} {plural(categories.length, "catégorie", "catégories")} · {lines}{" "}
+          {plural(lines, "ligne", "lignes")}
+        </span>
       </header>
 
-      <section className="hero bud-banner" aria-label="Chiffres du budget">
-        <div>
-          <span>Catégories</span>
-          <strong className="num">{categories.length}</strong>
+      <section className="hero bud-hero" aria-label="Chiffres du budget">
+        <div className="bud-banner">
+          <div>
+            <span>Prévu</span>
+            <strong className="num">{fmt(total)}</strong>
+          </div>
+          <div>
+            <span>Dépensé</span>
+            <strong className="num">{fmt(spent)}</strong>
+          </div>
+          <div>
+            <span>{all.over ? "Dépassement" : "Reste"}</span>
+            <strong className={`num${all.over ? " bud-over" : ""}`}>{fmt(Math.abs(all.rest))}</strong>
+          </div>
         </div>
-        <div>
-          <span>Lignes</span>
-          <strong className="num">{lines}</strong>
+        <div className="bar" role="img" aria-label={`${Math.round(all.pct)} % du prévu dépensé`}>
+          <i className={all.over ? "warn" : ""} style={{ width: `${all.pct}%` }} />
         </div>
-        <div>
-          <span>Total</span>
-          <strong className="num">{fmt(total)}</strong>
-        </div>
+        <p className="bud-note">
+          Ces dépenses sont suivies ici uniquement : elles n&apos;apparaissent pas dans les Dépenses du mois.
+        </p>
       </section>
 
       <div className="bud-cats" ref={listRef}>
@@ -371,7 +427,17 @@ export function BudgetDetailView({ data, today, fresh }: { data: Budget; today: 
                         {c.items.length} {plural(c.items.length, "ligne", "lignes")}
                       </span>
                     </span>
-                    <span className="num bud-sub">{fmt(c.subtotal)}</span>
+                    {(() => {
+                      const u = usage(c.subtotal, c.spent);
+                      return (
+                        <span className="bud-cat-fig num">
+                          <span className="bud-sub">
+                            {fmt(c.spent)} / {fmt(c.subtotal)}
+                          </span>
+                          {u.over ? <span className="warn-t">Dépassement {fmt(-u.rest)}</span> : <span>Reste {fmt(u.rest)}</span>}
+                        </span>
+                      );
+                    })()}
                     <span className="bud-chev" aria-hidden="true">
                       <IcoChev />
                     </span>
@@ -385,65 +451,29 @@ export function BudgetDetailView({ data, today, fresh }: { data: Budget; today: 
                       {items.map((i) =>
                         editing === i.id ? (
                           <ItemEditor key={i.id} item={i} onSave={(l, a) => saveItem(i, l, a)} onCancel={() => setEditing(null)} />
-                        ) : confirmItem === i.id ? (
-                          <div className="item" key={i.id}>
-                            <div className="meta">
-                              <b>{i.label}</b>
-                              <span>Supprimer cette ligne ?</span>
-                            </div>
-                            <div className="confirm">
-                              <button type="button" className="btn sm out" autoFocus onClick={() => removeItem(i.id)}>
-                                Supprimer
-                              </button>
-                              <button type="button" className="btn sm ghost" onClick={() => setConfirmItem(null)}>
-                                Annuler
-                              </button>
-                            </div>
-                          </div>
                         ) : (
-                          <div
+                          <ItemRow
                             key={i.id}
-                            className={`item bud-item${drag?.kind === "item" && drag.id === i.id ? " dragging" : ""}`}
-                            data-bitem={i.id}
-                            // Appui long sur la ligne : modification
-                            onPointerDown={(e) => {
-                              if ((e.target as HTMLElement).closest("button.bud-handle, button.del")) return;
-                              clearTimeout(press.current);
-                              press.current = setTimeout(() => !i.id.startsWith("tmp-") && setEditing(i.id), 550);
+                            item={i}
+                            open={openItem === i.id}
+                            today={today}
+                            dragging={drag?.kind === "item" && drag.id === i.id}
+                            confirmItem={confirmItem === i.id}
+                            confirmSpend={confirmSpend}
+                            onToggle={() => {
+                              setOpenItem(openItem === i.id ? null : i.id);
+                              setConfirmItem(null);
+                              setConfirmSpend(null);
                             }}
-                            onPointerUp={() => clearTimeout(press.current)}
-                            onPointerLeave={() => clearTimeout(press.current)}
-                            onPointerCancel={() => clearTimeout(press.current)}
-                            onContextMenu={(e) => e.preventDefault()}
-                          >
-                            <button
-                              type="button"
-                              className="bud-handle"
-                              aria-label={`Déplacer ${i.label} (flèches haut et bas)`}
-                              title="Glisser pour changer l'ordre"
-                              disabled={i.id.startsWith("tmp-")}
-                              onPointerDown={(e) => {
-                                e.preventDefault();
-                                setDrag({ kind: "item", catId: c.id, id: i.id, order: c.items.map((x) => x.id) });
-                              }}
-                              onKeyDown={(e) => keyMove(e, { kind: "item", catId: c.id, id: i.id, order: c.items.map((x) => x.id) })}
-                            >
-                              ⋮⋮
-                            </button>
-                            <button
-                              type="button"
-                              className="bud-label"
-                              aria-label={`Modifier ${i.label}, ${fmt(i.amount)} FCFA`}
-                              disabled={i.id.startsWith("tmp-")}
-                              onClick={() => setEditing(i.id)}
-                            >
-                              {i.label}
-                            </button>
-                            <span className="amt num">{fmt(i.amount)}</span>
-                            <button type="button" className="del" aria-label={`Supprimer ${i.label}`} onClick={() => setConfirmItem(i.id)}>
-                              <IcoTrash />
-                            </button>
-                          </div>
+                            onLongPress={() => setEditing(i.id)}
+                            onHandleDown={() => setDrag({ kind: "item", catId: c.id, id: i.id, order: c.items.map((x) => x.id) })}
+                            onHandleKey={(e) => keyMove(e, { kind: "item", catId: c.id, id: i.id, order: c.items.map((x) => x.id) })}
+                            onAddSpend={(form) => newSpend(i, form)}
+                            onAskSpend={setConfirmSpend}
+                            onDeleteSpend={removeSpend}
+                            onAskItem={(v) => setConfirmItem(v ? i.id : null)}
+                            onDeleteItem={() => removeItem(i.id)}
+                          />
                         ),
                       )}
                     </div>
@@ -534,9 +564,19 @@ export function BudgetDetailView({ data, today, fresh }: { data: Budget; today: 
         </button>
       )}
 
-      <div className="bud-total num">
-        <span>Total du budget</span>
-        <span>{fmt(total)} FCFA</span>
+      <div className="bud-totals num">
+        <div>
+          <span>Total prévu</span>
+          <span>{fmt(total)} FCFA</span>
+        </div>
+        <div className="bud-t-spent">
+          <span>Total dépensé</span>
+          <span>{fmt(spent)} FCFA</span>
+        </div>
+        <div className={all.over ? "bud-t-over" : "bud-t-rest"}>
+          <span>{all.over ? "Dépassement" : "Reste"}</span>
+          <span>{fmt(Math.abs(all.rest))} FCFA</span>
+        </div>
       </div>
 
       <div className="pj-end">
@@ -569,7 +609,211 @@ export function BudgetDetailView({ data, today, fresh }: { data: Budget; today: 
   );
 }
 
-/** Modification d'une ligne dans la page : libellé et montant ; Échap pour annuler. */
+const dfmt = (day: string) => {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+};
+
+/**
+ * Ligne d'un budget : fermée, libellé, « dépensé / prévu », jauge (orange rosé en cas de dépassement) et
+ * « Prévu X · Dépensé Y · Reste Z » ou « Dépassement de Z ». Ouverte (appui), sur fond gris clair : « Dépenses de la
+ * ligne » (libellé, date, montant, corbeille avec confirmation), puis Montant, Libellé (« Dépense » par défaut), Date
+ * (aujourd'hui par défaut) et « + » ; « Modifier la ligne » et « Supprimer la ligne » en bas, discrets.
+ */
+function ItemRow(props: {
+  item: BudgetItem & { spent: number };
+  open: boolean;
+  today: string;
+  dragging: boolean;
+  confirmItem: boolean;
+  confirmSpend: string | null;
+  onToggle: () => void;
+  onLongPress: () => void;
+  onHandleDown: () => void;
+  onHandleKey: (e: React.KeyboardEvent) => void;
+  onAddSpend: (form: HTMLFormElement) => void;
+  onAskSpend: (id: string | null) => void;
+  onDeleteSpend: (id: string) => void;
+  onAskItem: (v: boolean) => void;
+  onDeleteItem: () => void;
+}) {
+  const { item: i, open, today } = props;
+  const press = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const long = useRef(false);
+  const temp = i.id.startsWith("tmp-");
+  const u = usage(i.amount, i.spent);
+  const clear = () => clearTimeout(press.current);
+  return (
+    <div className={`bud-line${open ? " open" : ""}${props.dragging ? " dragging" : ""}`} data-bitem={i.id}>
+      <div
+        className="bud-item"
+        // Appui long sur la ligne : modification du libellé et du prévu
+        onPointerDown={(e) => {
+          if ((e.target as HTMLElement).closest("button.bud-handle")) return;
+          long.current = false;
+          clear();
+          press.current = setTimeout(() => {
+            if (temp) return;
+            long.current = true;
+            props.onLongPress();
+          }, 550);
+        }}
+        onPointerUp={clear}
+        onPointerLeave={clear}
+        onPointerCancel={clear}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        <button
+          type="button"
+          className="bud-handle"
+          aria-label={`Déplacer ${i.label} (flèches haut et bas)`}
+          title="Glisser pour changer l'ordre"
+          disabled={temp}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            props.onHandleDown();
+          }}
+          onKeyDown={props.onHandleKey}
+        >
+          ⋮⋮
+        </button>
+        <button
+          type="button"
+          className="bud-label"
+          aria-expanded={open}
+          aria-label={`${i.label} : ${fmt(i.spent)} dépensés sur ${fmt(i.amount)} FCFA prévus${u.over ? `, dépassement de ${fmt(-u.rest)}` : ""}. Afficher les dépenses de la ligne`}
+          disabled={temp}
+          onClick={() => !long.current && props.onToggle()}
+        >
+          <span className="bud-l-top">
+            <b>{i.label}</b>
+            <span className={`num bud-ratio${u.over ? " warn-t" : ""}`}>
+              {fmt(i.spent)} / {fmt(i.amount)}
+            </span>
+          </span>
+          <span className="lbar" aria-hidden="true">
+            <i className={u.over ? "bover" : ""} style={{ width: `${u.pct}%` }} />
+          </span>
+          <span className="bud-l-sub num">
+            {u.over ? (
+              <span className="warn-t">Dépassement de {fmt(-u.rest)}</span>
+            ) : (
+              <>
+                Prévu {fmt(i.amount)} · Dépensé {fmt(i.spent)} · Reste {fmt(u.rest)}
+              </>
+            )}
+          </span>
+        </button>
+      </div>
+      {open && (
+        <div className="bud-spends">
+          <b className="bud-sp-title">Dépenses de la ligne</b>
+          {i.spends.length ? (
+            <ul className="bud-sp-list">
+              {sortedSpends(i).map((s) => (
+                <li key={s.id} className={s.id.startsWith("tmp-") ? "fresh" : ""}>
+                  {props.confirmSpend === s.id ? (
+                    <>
+                      <span className="meta">
+                        <b>{s.label}</b>
+                        <span>Supprimer cette dépense ?</span>
+                      </span>
+                      <span className="confirm">
+                        <button type="button" className="btn sm out" autoFocus onClick={() => props.onDeleteSpend(s.id)}>
+                          Supprimer
+                        </button>
+                        <button type="button" className="btn sm ghost" onClick={() => props.onAskSpend(null)}>
+                          Annuler
+                        </button>
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="meta">
+                        <b>{s.label}</b>
+                        <span>{dfmt(s.day)}</span>
+                      </span>
+                      <span className="num bud-sp-amt">{fmt(s.amount)}</span>
+                      <button
+                        type="button"
+                        className="del"
+                        aria-label={`Supprimer la dépense ${s.label}, ${fmt(s.amount)} FCFA`}
+                        disabled={s.id.startsWith("tmp-")}
+                        onClick={() => props.onAskSpend(s.id)}
+                      >
+                        <IcoTrash />
+                      </button>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="bud-empty">Aucune dépense sur cette ligne.</p>
+          )}
+          <form
+            className="bud-sp-add"
+            aria-label={`Ajouter une dépense à ${i.label}`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              props.onAddSpend(e.currentTarget);
+            }}
+          >
+            <div className="field amount">
+              <label htmlFor={`sp-a-${i.id}`}>Montant</label>
+              <input
+                id={`sp-a-${i.id}`}
+                name="amount"
+                inputMode="numeric"
+                placeholder="0"
+                autoComplete="off"
+                autoFocus
+                onInput={(e) => (e.currentTarget.value = formatInput(e.currentTarget.value))}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`sp-l-${i.id}`}>Libellé</label>
+              <input id={`sp-l-${i.id}`} name="label" maxLength={120} autoComplete="off" placeholder="Dépense" />
+            </div>
+            <div className="field bud-sp-date">
+              <label htmlFor={`sp-d-${i.id}`}>Date</label>
+              <input id={`sp-d-${i.id}`} name="date" type="date" defaultValue={today} />
+            </div>
+            <button type="submit" className="btn out bud-plus" aria-label="Ajouter la dépense">
+              +
+            </button>
+          </form>
+          {props.confirmItem ? (
+            <div className="bud-sp-foot">
+              <span className="hint">
+                Supprimer la ligne « {i.label} »{i.spends.length ? ` et ses ${i.spends.length} ${plural(i.spends.length, "dépense", "dépenses")}` : ""} ?
+              </span>
+              <span className="confirm">
+                <button type="button" className="btn sm out" autoFocus onClick={props.onDeleteItem}>
+                  Supprimer
+                </button>
+                <button type="button" className="btn sm ghost" onClick={() => props.onAskItem(false)}>
+                  Annuler
+                </button>
+              </span>
+            </div>
+          ) : (
+            <div className="bud-cat-actions bud-sp-foot">
+              <button type="button" onClick={props.onLongPress}>
+                Modifier la ligne
+              </button>
+              <button type="button" onClick={() => props.onAskItem(true)}>
+                Supprimer la ligne
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Modification d'une ligne dans la page : libellé et montant prévu ; Échap pour annuler. */
 function ItemEditor({ item, onSave, onCancel }: { item: BudgetItem; onSave: (label: string, amount: number) => void; onCancel: () => void }) {
   const [label, setLabel] = useState(item.label);
   const [amount, setAmount] = useState(fmt(item.amount));
@@ -590,7 +834,7 @@ function ItemEditor({ item, onSave, onCancel }: { item: BudgetItem; onSave: (lab
             <input id={`be-l-${item.id}`} maxLength={120} autoFocus value={label} onChange={(e) => setLabel(e.target.value)} />
           </div>
           <div className="field amount">
-            <label htmlFor={`be-a-${item.id}`}>Montant</label>
+            <label htmlFor={`be-a-${item.id}`}>Prévu</label>
             <input id={`be-a-${item.id}`} inputMode="numeric" value={amount} onChange={(e) => setAmount(formatInput(e.target.value))} />
           </div>
         </div>

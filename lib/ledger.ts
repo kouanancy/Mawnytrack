@@ -60,9 +60,22 @@ function apply(data: MonthData, e: Entry, sign: 1 | -1): MonthData {
   const totals = { ...data.totals, [totalKey[e.kind]]: data.totals[totalKey[e.kind]] + sign * e.amount };
   if (e.carryFrom) totals.carry = (data.totals.carry ?? 0) + sign * e.amount;
   // Emprunt reçu : sans ligne, rattaché à la ligne de sa personne
-  const lines = data.lines.map((l) =>
-    l.id === e.lineId || (e.personId != null && l.personId === e.personId)
+  const lines = data.lines.map((l) => {
+    if (!(l.id === e.lineId || (e.personId != null && l.personId === e.personId))) return l;
+    // Personne 'lent' : solde = prêté − remboursé ; négatif = avance en sa faveur (accordé et dû à 0)
+    const net = l.spent - (l.advance ?? 0) + sign * lineDelta(e);
+    return l.direction === "lent"
       ? {
+          ...l,
+          spent: Math.max(0, net),
+          advance: Math.max(0, -net),
+          expense: l.expense + (e.kind === "expense" ? sign * e.amount : 0),
+          refund: l.refund + (e.kind === "refund" ? sign * e.amount : 0),
+          due: Math.max(0, net),
+          loans: l.loans + (moveKind(e, l.direction) === "loan" ? sign * e.amount : 0),
+          pays: l.pays + (moveKind(e, l.direction) === "pay" ? sign * e.amount : 0),
+        }
+      : {
           ...l,
           spent: Math.max(0, l.spent + sign * lineDelta(e)),
           expense: l.expense + (e.kind === "expense" ? sign * e.amount : 0),
@@ -70,9 +83,8 @@ function apply(data: MonthData, e: Entry, sign: 1 | -1): MonthData {
           due: Math.max(0, l.due + sign * dueDelta(e, l.direction)),
           loans: l.loans + (moveKind(e, l.direction) === "loan" ? sign * e.amount : 0),
           pays: l.pays + (moveKind(e, l.direction) === "pay" ? sign * e.amount : 0),
-        }
-      : l,
-  );
+        };
+  });
   return { ...data, totals, lines };
 }
 
@@ -171,7 +183,8 @@ export type Check = { ok: boolean; hint: string; bad: boolean };
  */
 export function checkExpense(l: Line | undefined, amount: number): Check {
   if (!l) return { ok: false, bad: false, hint: "" };
-  const { rest } = lineState(l);
+  // Ligne 'lent' : une avance de la personne couvre d'abord le nouveau prêt (l'accordé reste sous le plafond)
+  const rest = lineState(l).rest + (l.advance ?? 0);
   if (l.planned && rest <= 0)
     return {
       ok: false,
@@ -192,7 +205,10 @@ function lineHint(l: Line): string {
   const { rest } = lineState(l);
   if (l.direction === "borrowed")
     return `Remboursement à ${l.label} · reste à rendre : ${fmt(l.due)} FCFA${l.planned ? ` · budget du mois : reste ${fmt(rest)}` : ""}`;
-  if (l.direction === "lent") return `Ajouté comme nouveau prêt à ${l.label} · dû actuellement : ${fmt(l.due)} FCFA`;
+  if (l.direction === "lent")
+    return l.advance
+      ? `Ajouté comme nouveau prêt à ${l.label} · avance de ${fmt(l.advance)} FCFA déduite d'abord`
+      : `Ajouté comme nouveau prêt à ${l.label} · dû actuellement : ${fmt(l.due)} FCFA`;
   if (!l.planned) return "Aucun budget prévu sur cette ligne.";
   return `Reste ${fmt(rest)} FCFA sur ${fmt(l.planned)} prévus`;
 }
@@ -245,7 +261,8 @@ export function checkMove(c: MoveCtx, amount: number): Check {
   const pays = c.pays - (c.isLoan ? 0 : c.old) + (c.isLoan ? 0 : amount);
   const bad = (hint: string): Check => ({ ok: false, bad: true, hint });
 
-  if (pays > loans && pays - loans > c.pays - c.loans) {
+  // Argent prêté : un remboursement peut dépasser le prêté (l'excédent devient une avance) ; emprunts : jamais
+  if (!L && pays > loans && pays - loans > c.pays - c.loans) {
     if (c.isLoan) {
       const min = c.pays - (c.loans - c.old);
       return bad(
@@ -259,7 +276,9 @@ export function checkMove(c: MoveCtx, amount: number): Check {
         : `Montant supérieur au reste à rendre à ${c.name} : maximum ${fmt(max)} FCFA.`,
     );
   }
-  if (L && c.planned > 0 && loans - pays > c.planned && loans - pays > c.loans - c.pays) {
+  // Accordé = prêté − remboursé, jamais négatif (une avance le ramène à 0)
+  const granted = Math.max(0, loans - pays), before = Math.max(0, c.loans - c.pays);
+  if (L && c.planned > 0 && granted > c.planned && granted > before) {
     if (c.isLoan) {
       const max = Math.max(0, c.planned - (c.loans - c.old - c.pays));
       return bad(`L'accordé de « ${c.name} » ne peut pas dépasser son budget prévu (${fmt(c.planned)} FCFA) : maximum ${fmt(max)} FCFA.`);

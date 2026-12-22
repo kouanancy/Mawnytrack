@@ -17,7 +17,7 @@ function reducePeople(people: Person[], op: Op): Person[] {
   const key = op.name.trim().toLowerCase();
   const found = people.find((p) => p.direction === "borrowed" && p.name.trim().toLowerCase() === key);
   if (found) return people.map((p) => (p === found ? { ...p, total: p.total + op.amount, due: p.due + op.amount } : p));
-  return [...people, { id: tempId(), name: op.name, direction: "borrowed", lineId: null, total: op.amount, back: 0, due: op.amount, planned: 0 }];
+  return [...people, { id: tempId(), name: op.name, direction: "borrowed", lineId: null, total: op.amount, back: 0, due: op.amount, advance: 0, planned: 0 }];
 }
 
 /** Liste des prêts : tuiles, bascule prêté / emprunté, une ligne par personne, ajout. */
@@ -29,6 +29,8 @@ export function PretsView({ people, dir, today }: { people: Person[]; dir: Direc
   const lent = dir === "lent";
 
   const due = (d: Direction) => view.filter((p) => p.direction === d).reduce((a, p) => a + p.due, 0);
+  // Argent prêté remboursé au-delà du prêté : avances en faveur des personnes
+  const advances = view.reduce((a, p) => a + p.advance, 0);
   const list = view
     .filter((p) => p.direction === dir)
     .sort((a, b) => Number(b.due > 0) - Number(a.due > 0) || b.due - a.due || a.name.localeCompare(b.name, "fr"));
@@ -42,7 +44,7 @@ export function PretsView({ people, dir, today }: { people: Person[]; dir: Direc
     if (lent) {
       form.reset();
       startTransition(async () => {
-        addOp({ type: "person", person: { id: tempId(), name, direction: "lent", lineId: null, total: 0, back: 0, due: 0, planned: 0 } });
+        addOp({ type: "person", person: { id: tempId(), name, direction: "lent", lineId: null, total: 0, back: 0, due: 0, advance: 0, planned: 0 } });
         const r = await addLentPerson(name);
         toast(r.ok ? `${name} ajouté(e) à la liste des lignes` : r.error);
       });
@@ -62,13 +64,21 @@ export function PretsView({ people, dir, today }: { people: Person[]; dir: Direc
   return (
     <div className="cols">
       <div className="stack col">
-        <div className="tiles">
+        <div className={`tiles${advances > 0 ? " three" : ""}`}>
           <div className="tile">
             <span>À recevoir</span>
             <strong className="num" style={{ color: "var(--in)" }}>
               {fmt(due("lent"))}
             </strong>
           </div>
+          {advances > 0 && (
+            <div className="tile">
+              <span>Avances reçues</span>
+              <strong className="num" style={{ color: "var(--in)" }}>
+                {fmt(advances)}
+              </strong>
+            </div>
+          )}
           <div className="tile">
             <span>À rembourser</span>
             <strong className="num" style={{ color: "var(--out)" }}>
@@ -152,8 +162,17 @@ export function PretsView({ people, dir, today }: { people: Person[]; dir: Direc
                   </span>
                 </div>
                 <div className="pr">
-                  <span className="num amt">{fmt(p.due)}</span>
-                  {p.due <= 0 ? <span className="pill ok">Soldé</span> : <span className="pill run">En cours</span>}
+                  {p.advance > 0 ? (
+                    <>
+                      <span className="num amt adv-t">Avance : {fmt(p.advance)}</span>
+                      <span className="pill adv">Avance</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="num amt">{fmt(p.due)}</span>
+                      {p.due <= 0 ? <span className="pill ok">Soldé</span> : <span className="pill run">En cours</span>}
+                    </>
+                  )}
                 </div>
                 <IcoChev />
               </Link>

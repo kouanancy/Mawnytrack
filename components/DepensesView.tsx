@@ -155,7 +155,7 @@ export function DepensesView({ data, month, monthName, monthTitle, today, tz, ps
     startTransition(async () => {
       addOp({
         type: "addLine",
-        line: { id: temp, label: name, personId: null, direction: null, planned: 0, spent: 0, expense: 0, refund: 0, due: 0, loans: 0, pays: 0, system: false, lastUsed: null, recentUses: 0 },
+        line: { id: temp, label: name, personId: null, direction: null, planned: 0, spent: 0, expense: 0, refund: 0, due: 0, advance: 0, loans: 0, pays: 0, system: false, lastUsed: null, recentUses: 0 },
       });
       const res = await addLine({ label: name, planned: 0 });
       if (!res.ok) {

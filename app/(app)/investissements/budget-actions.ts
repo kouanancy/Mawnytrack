@@ -173,3 +173,33 @@ export async function deleteItem(id: string): Promise<BudgetResult> {
 export async function reorderItems(categoryId: string, ids: string[]): Promise<BudgetResult> {
   return reorder("budget_items", "category_id", categoryId, ids);
 }
+
+/* ---------- Dépenses réelles d'une ligne ---------- */
+
+const DAY_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+/**
+ * Dépense réelle sur une ligne de budget (montant, libellé facultatif « Dépense », date du jour par défaut). Propre
+ * au budget : ce n'est pas une transaction. Le dépassement du prévu est permis (seulement signalé).
+ */
+export async function addSpend(itemId: string, amount: number, label: string, day: string): Promise<BudgetResult> {
+  const userId = await actionUserId();
+  if (!isId(itemId)) return fail("Ligne introuvable.");
+  if (!isAmount(amount) || amount <= 0) return fail("Saisissez un montant.");
+  if (typeof day !== "string" || !DAY_RE.test(day) || Number.isNaN(Date.parse(day))) return fail("Date invalide.");
+  const l = clean(label, 120) || "Dépense";
+  const res = await db.execute(sql`
+    insert into budget_item_spends (item_id, user_id, label, amount, spent_at)
+    select i.id, ${userId}, ${l}, ${amount}::bigint, (${day})::date
+    from budget_items i where i.id = ${itemId} and i.user_id = ${userId}
+    returning id`);
+  const r = rowsOf(res)[0];
+  return r ? done(String(r.id)) : fail("Ligne introuvable.");
+}
+
+export async function deleteSpend(id: string): Promise<BudgetResult> {
+  const userId = await actionUserId();
+  if (!isId(id)) return fail("Dépense introuvable.");
+  await db.execute(sql`delete from budget_item_spends where id = ${id} and user_id = ${userId}`);
+  return done();
+}
