@@ -19,7 +19,7 @@ type Op = { type: "add"; move: Movement } | { type: "edit"; move: Movement };
 function totals(p: Person, m: Movement, sign: 1 | -1): Person {
   const total = p.total + (m.type === "loan" ? sign * m.amount : 0);
   const back = p.back + (m.type === "pay" ? sign * m.amount : 0);
-  return { ...p, total, back, due: Math.max(0, total - back) };
+  return { ...p, total, back, due: Math.max(0, total - back), advance: p.direction === "lent" ? Math.max(0, back - total) : 0 };
 }
 
 function reduce(s: State, op: Op): State {
@@ -46,6 +46,9 @@ export function PersonView({ data, today, tz }: { data: State; today: string; tz
   const L = p.direction === "lent";
   const back = L ? "/prets" : "/prets?sens=emprunte";
   const [editing, setEditing] = useState<string | null>(null);
+  const [refund, setRefund] = useState("");
+  // Remboursement au-delà du reste dû : l'excédent est gardé en avance pour la personne
+  const excess = Math.max(0, parseAmount(refund) - p.due);
 
   /** Contexte de contrôle d'un mouvement ; le budget de période d'un remboursement d'emprunt est contrôlé par le serveur. */
   const ctx = (h: Movement): MoveCtx => ({
@@ -92,13 +95,22 @@ export function PersonView({ data, today, tz }: { data: State; today: string; tz
     const f = new FormData(form);
     const amount = parseAmount(String(f.get("amount") ?? ""));
     if (!amount) return toast("Saisissez un montant");
-    if (amount > p.due) return toast(`Montant supérieur au reste dû par ${p.name} (${fmt(p.due)} FCFA)`);
     const date = String(f.get("date") ?? "") || today;
+    const left = p.due - amount;
     form.reset();
+    setRefund("");
     startTransition(async () => {
       apply({ type: "add", move: movement("pay", amount, `Remboursement de ${p.name}`, date) });
       const r = await addRefund({ personId: p.id, amount, date });
-      toast(r.ok ? (p.due - amount <= 0 ? "Prêt soldé" : "Remboursement enregistré") : r.error);
+      toast(
+        !r.ok
+          ? r.error
+          : left < 0
+            ? `Remboursement enregistré : ${fmt(-left)} FCFA gardés en avance pour ${p.name}`
+            : left === 0
+              ? "Prêt soldé"
+              : "Remboursement enregistré",
+      );
     });
   }
 
@@ -124,7 +136,13 @@ export function PersonView({ data, today, tz }: { data: State; today: string; tz
               <h1>{p.name}</h1>
               <span>{L ? "Argent prêté" : "Argent emprunté"}</span>
             </div>
-            {p.due <= 0 ? <span className="pill ok">Soldé</span> : <span className="pill run">En cours</span>}
+            {p.advance > 0 ? (
+              <span className="pill adv">Avance</span>
+            ) : p.due <= 0 ? (
+              <span className="pill ok">Soldé</span>
+            ) : (
+              <span className="pill run">En cours</span>
+            )}
           </section>
           <div className="sum three">
             <div>
@@ -137,12 +155,22 @@ export function PersonView({ data, today, tz }: { data: State; today: string; tz
                 {fmt(p.back)}
               </strong>
             </div>
-            <div>
-              <span>{L ? "Reste dû" : "Reste à rendre"}</span>
-              <strong className="num" style={{ color: "var(--out)" }}>
-                {fmt(p.due)}
-              </strong>
-            </div>
+            {p.advance > 0 ? (
+              // Remboursé au-delà du prêté : avance en faveur de la personne, sans signe moins
+              <div>
+                <span>Avance</span>
+                <strong className="num" style={{ color: "var(--in)" }}>
+                  {fmt(p.advance)}
+                </strong>
+              </div>
+            ) : (
+              <div>
+                <span>{L ? "Reste dû" : "Reste à rendre"}</span>
+                <strong className="num" style={{ color: "var(--out)" }}>
+                  {fmt(p.due)}
+                </strong>
+              </div>
+            )}
           </div>
           <div className="actions">
             {!L && (
@@ -177,7 +205,7 @@ export function PersonView({ data, today, tz }: { data: State; today: string; tz
                 </form>
               </details>
             )}
-            {L && p.due > 0 && (
+            {L && (
               <details className="add" open>
                 <summary>+ Enregistrer un remboursement</summary>
                 <form onSubmit={onRefund}>
@@ -191,7 +219,9 @@ export function PersonView({ data, today, tz }: { data: State; today: string; tz
                         required
                         placeholder="0"
                         autoComplete="off"
-                        onInput={(e) => (e.currentTarget.value = formatInput(e.currentTarget.value))}
+                        aria-describedby={excess > 0 ? "rp-x" : undefined}
+                        value={refund}
+                        onChange={(e) => setRefund(formatInput(e.target.value))}
                       />
                     </div>
                     <div className="field">
@@ -199,9 +229,15 @@ export function PersonView({ data, today, tz }: { data: State; today: string; tz
                       <input id="rp-d" name="date" type="date" defaultValue={today} max={today} />
                     </div>
                   </div>
+                  {excess > 0 && (
+                    <p id="rp-x" className="hint num adv-t" aria-live="polite">
+                      Ce montant dépasse le reste dû de {fmt(excess)} FCFA : {fmt(excess)} FCFA seront gardés en avance pour{" "}
+                      {p.name}.
+                    </p>
+                  )}
                   <p className="hint">
-                    Le montant réduit la créance (au plus {fmt(p.due)} FCFA) et vient en déduction de la ligne de budget
-                    à son nom.
+                    Le montant réduit la créance et vient en déduction de la ligne de budget à son nom. Au-delà du reste
+                    dû, l&apos;excédent est gardé en avance et déduit des prochains prêts.
                   </p>
                   <button className="btn" type="submit">
                     Valider le remboursement

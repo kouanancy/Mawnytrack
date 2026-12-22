@@ -91,7 +91,8 @@ export async function addExpense(input: { month: string; amount: number; label: 
             else ln.label end),
           ln.id, ln.person_id, ${occurredAt(month, ps)}
         from ln, sp, du
-        where (ln.planned = 0 or sp.spent + ${amount}::bigint <= ln.planned)
+        -- Ligne 'lent' : l'accordé n'est jamais négatif, une avance couvre d'abord le nouveau prêt
+        where (ln.planned = 0 or greatest(sp.spent + ${amount}::bigint, 0) <= ln.planned)
           and (ln.direction is distinct from 'borrowed' or ${amount}::bigint <= du.due)
         returning id
       )

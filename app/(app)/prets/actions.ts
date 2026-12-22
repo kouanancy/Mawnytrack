@@ -133,8 +133,9 @@ export async function addBorrow(input: {
 }
 
 /**
- * Argent prêté : remboursement reçu (transaction refund sur la ligne de la personne), limité au reste dû.
- * La personne est verrouillée (FOR UPDATE) pour que deux remboursements simultanés ne dépassent jamais le dû.
+ * Argent prêté : remboursement reçu (transaction refund sur la ligne de la personne). Tout montant est accepté :
+ * au-delà du reste dû, l'excédent devient une avance en faveur de la personne (solde prêté − remboursé négatif),
+ * déduite des prêts suivants.
  */
 export async function addRefund(input: { personId: string; amount: number; date?: string | null }): Promise<LoanResult> {
   const userId = await actionUserId();
@@ -143,31 +144,14 @@ export async function addRefund(input: { personId: string; amount: number; date?
   if (!isAmount(amount)) return fail("Saisissez un montant.");
   const dateErr = checkDate(input.date);
   if (dateErr) return fail(dateErr);
-
-  const [, res] = await db.batch([
-    db.execute(sql`select id from people where id = ${personId} and user_id = ${userId} for update`),
-    db.execute(sql`
-      with p as (
-        select p.id, p.name, bl.id as line_id
-        from people p
-        left join budget_lines bl on bl.person_id = p.id and bl.user_id = p.user_id
-        where p.id = ${personId} and p.user_id = ${userId} and p.direction = 'lent'
-      ), d as (
-        select coalesce(sum(case kind when 'expense' then amount when 'refund' then -amount else 0 end), 0) as due
-        from transactions where user_id = ${userId} and person_id = ${personId}
-      ), ins as (
-        insert into transactions (user_id, kind, amount, label, line_id, person_id, occurred_at)
-        select ${userId}, 'refund', ${amount}::bigint, 'Remboursement de ' || p.name, p.line_id, p.id, ${occurredOn(input.date || null)}
-        from p, d where ${amount}::bigint <= d.due
-        returning id
-      )
-      select p.name, d.due, (select count(*) from ins) as inserted from p, d`),
-  ]);
-  const r = rowsOf(res)[0];
-  if (!r) return fail("Personne introuvable.");
-  if (Number(r.inserted) > 0) return done(personId);
-  const due = Math.max(0, Number(r.due));
-  return fail(due <= 0 ? `Aucune somme due par ${r.name}.` : `Montant supérieur au reste dû par ${r.name} (${fmt(due)} FCFA).`);
+  const res = await db.execute(sql`
+    insert into transactions (user_id, kind, amount, label, line_id, person_id, occurred_at)
+    select ${userId}, 'refund', ${amount}::bigint, 'Remboursement de ' || p.name, bl.id, p.id, ${occurredOn(input.date || null)}
+    from people p
+    left join budget_lines bl on bl.person_id = p.id and bl.user_id = p.user_id
+    where p.id = ${personId} and p.user_id = ${userId} and p.direction = 'lent'
+    returning id`);
+  return rowsOf(res).length ? done(personId) : fail("Personne introuvable.");
 }
 
 /**
@@ -175,8 +159,8 @@ export async function addRefund(input: { personId: string; amount: number; date?
  * emprunt reçu ou remboursement d'emprunt. La transaction elle-même est modifiée (source unique de vérité).
  * Contrôles, dans une transaction SQL sous verrou (ligne puis personne, FOR UPDATE), avec les mêmes règles que
  * l'interface (checkMove) ; une modification qui n'aggrave pas la situation reste possible :
- * - remboursements jamais supérieurs aux prêts ou emprunts de la personne ;
- * - personne 'lent' : accordé (prêts − remboursements) jamais au-dessus du budget prévu de sa ligne ;
+ * - emprunts : remboursements jamais supérieurs aux emprunts (argent prêté : l'excédent devient une avance) ;
+ * - personne 'lent' : accordé (prêts − remboursements, jamais négatif) jamais au-dessus du budget prévu de sa ligne ;
  * - remboursement d'emprunt : jamais au-dessus du budget de la ligne pour la période de la nouvelle date.
  */
 export async function updateMove(input: { id: string; amount: number; label: string; date: string }): Promise<LoanResult> {
@@ -247,9 +231,9 @@ export async function updateMove(input: { id: string; amount: number; label: str
         from c, nw
         where tr.id = c.id and tr.user_id = ${userId}
           and ((${date})::date <= (${today})::date or ${date} = c.old_day)
-          and (c.new_pays <= c.new_loans or c.new_pays - c.new_loans <= c.pays - c.loans)
-          and (c.direction <> 'lent' or c.planned = 0 or c.new_loans - c.new_pays <= c.planned
-            or c.new_loans - c.new_pays <= c.loans - c.pays)
+          and (c.direction = 'lent' or c.new_pays <= c.new_loans or c.new_pays - c.new_loans <= c.pays - c.loans)
+          and (c.direction <> 'lent' or c.planned = 0 or greatest(c.new_loans - c.new_pays, 0) <= c.planned
+            or greatest(c.new_loans - c.new_pays, 0) <= greatest(c.loans - c.pays, 0))
           and (c.direction <> 'borrowed' or c.kind <> 'expense' or c.p_planned = 0
             or c.p_spent + ${amount}::bigint <= c.p_planned or (c.m = c.old_m and ${amount}::bigint <= c.amount))
         returning tr.id

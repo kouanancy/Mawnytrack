@@ -2,6 +2,7 @@
 // les deux affichent exactement les mêmes lignes.
 import type { Direction } from "@/lib/data";
 import type { StatementRow } from "@/lib/loans";
+import { fmt } from "@/lib/format";
 import { monthLabel } from "@/lib/month";
 import { DEFAULT_PERIOD, isCalendarPeriod, periodEnd, periodName, periodStart, periodTitle, type PeriodSettings } from "@/lib/period";
 
@@ -14,6 +15,18 @@ export type SRow =
   | { kind: "end"; label: string; balance: number };
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * Colonne « Reste dû » : solde prêté − remboursé après le mouvement ; négatif (argent prêté remboursé au-delà du
+ * prêté) = avance en faveur de la personne, affichée « Avance X » sans signe moins.
+ */
+export const balanceText = (v: number) => (v < 0 ? `Avance ${fmt(-v)}` : fmt(v));
+/** Ligne de fin : « Reste dû au [date] » ou, en cas d'avance, « Avance au [date] » (montant sans signe). */
+const endRow = (day: string, balance: number): SRow => ({
+  kind: "end",
+  label: `${balance < 0 ? "Avance" : "Reste dû"} au ${longDate(day)}`,
+  balance: Math.abs(balance),
+});
 const longDate = (day: string) => {
   // « 1er novembre 2026 »
   const [y, m, d] = day.split("-").map(Number);
@@ -75,7 +88,7 @@ export function buildStatement(input: {
       out.push({ kind: "subtotal", label: `Sous-total ${monthLabel(m)}`, loan: sum(list, "loan"), pay: sum(list, "pay"), balance: list.at(-1)!.balance });
     }
     out.push({ kind: "total", label: "Total général", loan: tl, pay: tp });
-    out.push({ kind: "end", label: `Reste dû au ${longDate(today)}`, balance: rows.at(-1)?.balance ?? 0 });
+    out.push(endRow(today, rows.at(-1)?.balance ?? 0));
     periodLabel = rows.length ? `du ${longDate(rows[0].day)} au ${longDate(today)}` : `au ${longDate(today)}`;
   } else {
     const first = periodStart(period, ps), last = periodEnd(period, ps);
@@ -83,13 +96,13 @@ export function buildStatement(input: {
     out.push({
       kind: "carry",
       date: shortDate(first),
-      label: calendar ? "Reste dû au début du mois" : "Reste dû au début de la période",
+      label: `${before < 0 ? "Avance" : "Reste dû"} au début ${calendar ? "du mois" : "de la période"}`,
       balance: before,
     });
     out.push(...rows.map(move));
     out.push({ kind: "total", label: calendar ? "Total du mois" : "Total de la période", loan: tl, pay: tp });
     // Mois en cours (ouvert) : reste dû à ce jour
-    out.push({ kind: "end", label: `Reste dû au ${longDate(last ?? today)}`, balance: rows.at(-1)?.balance ?? before });
+    out.push(endRow(last ?? today, rows.at(-1)?.balance ?? before));
     periodLabel = cap(periodTitle(period, ps));
   }
 

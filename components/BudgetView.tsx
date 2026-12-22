@@ -106,7 +106,7 @@ export function BudgetView({ data, month, status, endLabel, period }: Props) {
     startTransition(async () => {
       addOp({
         type: "addLine",
-        line: { id: tempId(), label, personId: null, direction: null, planned: p, spent: 0, expense: 0, refund: 0, due: 0, loans: 0, pays: 0, system: false, lastUsed: null, recentUses: 0 },
+        line: { id: tempId(), label, personId: null, direction: null, planned: p, spent: 0, expense: 0, refund: 0, due: 0, advance: 0, loans: 0, pays: 0, system: false, lastUsed: null, recentUses: 0 },
       });
       const res = await addLine({ label, planned: p });
       toast(res.ok ? "Ligne ajoutée" : res.error);
@@ -212,6 +212,10 @@ export function BudgetView({ data, month, status, endLabel, period }: Props) {
           // Accordé cumulé sur toute la durée : prêts − remboursements
           <div className="bl-msg num">
             Dépenses liées : {fmt(l.expense)} · Remboursements : {fmt(l.refund)}
+            {l.advance > 0 && (
+              // Remboursé au-delà du prêté : avance en faveur de la personne, déduite des prochains prêts
+              <span className="adv-t"> · Avance de {fmt(l.advance)}</span>
+            )}
           </div>
         )}
       </div>

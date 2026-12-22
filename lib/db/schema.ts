@@ -191,3 +191,14 @@ export const budgetItems = pgTable("budget_items", {
   amount: money("amount").notNull(),
   position: integer("position").notNull().default(0),
 });
+
+/** Dépenses réelles d'une ligne de budget (013) : propres au budget, ce ne sont pas des transactions */
+export const budgetItemSpends = pgTable("budget_item_spends", {
+  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+  itemId: uuid("item_id").notNull(),
+  userId: text("user_id").notNull(),
+  label: text("label").notNull(),
+  amount: money("amount").notNull(),
+  spentAt: date("spent_at", { mode: "string" }).notNull(),
+  createdAt: tstz("created_at").notNull().defaultNow(),
+});
